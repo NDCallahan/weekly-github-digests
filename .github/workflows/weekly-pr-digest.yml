@@ -161,3 +161,17 @@ jobs:
         with:
           name: weekly-pr-digest
           path: outputs/weekly-digest.md
+
+      - name: Send digest to webhook
+        env:
+          WEBHOOK_URL: ${{ secrets.DIGEST_WEBHOOK_URL }}
+        run: |
+          markdown=$(cat outputs/weekly-digest.md)
+
+          jq -n --arg text "$markdown" '{
+            text: $text
+          }' > payload.json
+
+          curl -X POST "$WEBHOOK_URL" \
+            -H "Content-Type: application/json" \
+            --data @payload.json
