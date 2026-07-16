@@ -1,0 +1,163 @@
+name: Weekly PR Digest
+
+on:
+  workflow_dispatch:
+    inputs:
+      owner:
+        description: "Target repo owner"
+        required: true
+        default: "owner"
+      repo:
+        description: "Target repo name"
+        required: true
+        default: "repo"
+      days:
+        description: "How many days to look back"
+        required: true
+        default: "7"
+
+  schedule:
+    - cron: "0 14 * * 1" # Mondays at 14:00 UTC
+
+permissions:
+  contents: read
+
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+
+    env:
+      TARGET_OWNER: ${{ inputs.owner || vars.TARGET_OWNER }}
+      TARGET_REPO: ${{ inputs.repo || vars.TARGET_REPO }}
+      DAYS: ${{ inputs.days || vars.DAYS || '7' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build weekly digest
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const fs = require("fs");
+
+            const owner = process.env.TARGET_OWNER;
+            const repo = process.env.TARGET_REPO;
+            const days = Number(process.env.DAYS || 7);
+
+            if (!owner || !repo) {
+              throw new Error("Set TARGET_OWNER and TARGET_REPO as repo variables, or pass them via workflow_dispatch.");
+            }
+
+            const until = new Date();
+            const since = new Date(until.getTime() - days * 24 * 60 * 60 * 1000);
+
+            const dateOnly = (date) => date.toISOString().slice(0, 10);
+
+            const searchQuery = [
+              `repo:${owner}/${repo}`,
+              "is:pr",
+              "is:merged",
+              `merged:${dateOnly(since)}..${dateOnly(until)}`
+            ].join(" ");
+
+            const query = `
+              query($query: String!, $cursor: String) {
+                search(query: $query, type: ISSUE, first: 100, after: $cursor) {
+                  pageInfo {
+                    hasNextPage
+                    endCursor
+                  }
+                  nodes {
+                    ... on PullRequest {
+                      number
+                      title
+                      url
+                      mergedAt
+                      author {
+                        login
+                        url
+                      }
+                      labels(first: 30) {
+                        nodes {
+                          name
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            `;
+
+            const prs = [];
+            let cursor = null;
+
+            do {
+              const result = await github.graphql(query, {
+                query: searchQuery,
+                cursor
+              });
+
+              prs.push(...result.search.nodes.filter(Boolean));
+              cursor = result.search.pageInfo.hasNextPage
+                ? result.search.pageInfo.endCursor
+                : null;
+            } while (cursor);
+
+            prs.sort((a, b) => new Date(b.mergedAt) - new Date(a.mergedAt));
+
+            const buckets = {
+              Features: [],
+              Fixes: [],
+              Other: []
+            };
+
+            for (const pr of prs) {
+              const labels = pr.labels.nodes.map((label) => label.name.toLowerCase());
+              const title = pr.title.toLowerCase();
+
+              const isFeature =
+                labels.some((label) => ["feature", "enhancement", "feat"].includes(label)) ||
+                title.startsWith("feat");
+
+              const isFix =
+                labels.some((label) => ["bug", "bugfix", "fix"].includes(label)) ||
+                title.startsWith("fix");
+
+              if (isFeature) {
+                buckets.Features.push(pr);
+              } else if (isFix) {
+                buckets.Fixes.push(pr);
+              } else {
+                buckets.Other.push(pr);
+              }
+            }
+
+            const renderSection = (title, items) => {
+              if (!items.length) return `## ${title}\n\n_No changes._\n`;
+
+              const lines = items.map((pr) => {
+                const author = pr.author?.login ? ` by @${pr.author.login}` : "";
+                return `- [#${pr.number}](${pr.url}) ${pr.title}${author}`;
+              });
+
+              return `## ${title}\n\n${lines.join("\n")}\n`;
+            };
+
+            const markdown = [
+              `# Weekly PR Digest: ${owner}/${repo}`,
+              "",
+              `Range: ${dateOnly(since)} through ${dateOnly(until)}`,
+              "",
+              renderSection("Features", buckets.Features),
+              renderSection("Fixes", buckets.Fixes),
+              renderSection("Other", buckets.Other)
+            ].join("\n");
+
+            fs.mkdirSync("outputs", { recursive: true });
+            fs.writeFileSync("outputs/weekly-digest.md", markdown);
+
+      - name: Upload digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: weekly-pr-digest
+          path: outputs/weekly-digest.md
