@@ -53,16 +53,16 @@ jobs:
 
             const dateOnly = (date) => date.toISOString().slice(0, 10);
 
-            const searchQuery = [
+            const searchText = [
               `repo:${owner}/${repo}`,
               "is:pr",
               "is:merged",
               `merged:${dateOnly(since)}..${dateOnly(until)}`
             ].join(" ");
-
-            const query = `
-              query($query: String!, $cursor: String) {
-                search(query: $query, type: ISSUE, first: 100, after: $cursor) {
+            
+            const graphqlQuery = `
+              query($searchText: String!, $cursor: String) {
+                search(query: $searchText, type: ISSUE, first: 100, after: $cursor) {
                   pageInfo {
                     hasNextPage
                     endCursor
@@ -92,8 +92,8 @@ jobs:
             let cursor = null;
 
             do {
-              const result = await github.graphql(query, {
-                query: searchQuery,
+              const result = await github.graphql(graphqlQuery, {
+                searchText,
                 cursor
               });
 
